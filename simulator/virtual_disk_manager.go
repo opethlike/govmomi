@@ -394,9 +394,12 @@ func (m *VirtualDiskManager) QueryVirtualDiskInfoTask(ctx *Context, req *interna
 
 		fm := ctx.Map.FileManager()
 
-		_, fault := fm.resolve(ctx, req.Datacenter, req.Name)
+		file, fault := fm.resolve(ctx, req.Datacenter, req.Name)
 		if fault != nil {
 			return nil, fault
+		}
+		if _, err := os.Stat(file); err != nil {
+			return nil, fm.fault(req.Name, err, new(types.CannotAccessFile))
 		}
 
 		res = append(res, internal.VirtualDiskInfo{Name: req.Name, DiskType: "thin"})

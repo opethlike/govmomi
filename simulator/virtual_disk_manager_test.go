@@ -17,6 +17,7 @@ import (
 
 	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/crypto"
+	"github.com/vmware/govmomi/fault"
 	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/vim25/types"
 	"github.com/vmware/govmomi/vmdk"
@@ -77,6 +78,22 @@ func TestVirtualDiskManager(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("QueryVirtualDiskInfo", func(t *testing.T) {
+		info, err := dm.QueryVirtualDiskInfo(ctx, name, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assert.Equal(t, []object.VirtualDiskInfo{{Name: name, DiskType: string(types.VirtualDiskTypeThin)}}, info)
+
+		missing := "[LocalDS_0] disks/missing.vmdk"
+		_, err = dm.QueryVirtualDiskInfo(ctx, missing, nil, true)
+		var notFound *types.FileNotFound
+		if _, ok := fault.As(err, &notFound); !ok {
+			t.Fatalf("expected FileNotFound for %s, got %v", missing, err)
+		}
+		assert.Equal(t, missing, notFound.File)
+	})
 
 	qname := name
 	for i, fail := range []bool{false, true, true} {
