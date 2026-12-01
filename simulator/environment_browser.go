@@ -17,10 +17,20 @@ import (
 type EnvironmentBrowser struct {
 	mo.EnvironmentBrowser
 
+	vm      types.ManagedObjectReference
+	compute *EnvironmentBrowser
+
 	QueryConfigTargetResponse           types.QueryConfigTargetResponse
 	QueryConfigOptionResponse           types.QueryConfigOptionResponse
 	QueryConfigOptionDescriptorResponse types.QueryConfigOptionDescriptorResponse
 	QueryTargetCapabilitiesResponse     types.QueryTargetCapabilitiesResponse
+}
+
+func newVMEnvironmentBrowser(ctx *Context, vm *VirtualMachine, computeRef types.ManagedObjectReference) types.ManagedObjectReference {
+	compute := ctx.Map.Get(computeRef).(*EnvironmentBrowser)
+	browser := &EnvironmentBrowser{vm: vm.Reference(), compute: compute}
+	browser.DatastoreBrowser = compute.DatastoreBrowser
+	return ctx.Map.Put(browser).Reference()
 }
 
 func newEnvironmentBrowser(
@@ -136,11 +146,18 @@ func (b *EnvironmentBrowser) hosts(ctx *Context) []types.ManagedObjectReference 
 	return nil
 }
 
-func (b *EnvironmentBrowser) configOption() *types.VirtualMachineConfigOption {
+func (b *EnvironmentBrowser) configOption(ctx *Context) *types.VirtualMachineConfigOption {
 	if opt := b.QueryConfigOptionResponse.Returnval; opt != nil {
 		// Guest filtering must not modify the recorded response.
 		clone := *opt
 		return &clone
+	}
+	if b.compute != nil {
+		var opt *types.VirtualMachineConfigOption
+		ctx.WithLock(b.compute, func() {
+			opt = b.compute.configOption(ctx)
+		})
+		return opt
 	}
 	opt := &types.VirtualMachineConfigOption{
 		Version:       esx.HardwareVersion,
@@ -161,11 +178,32 @@ func (b *EnvironmentBrowser) configOption() *types.VirtualMachineConfigOption {
 	return opt
 }
 
-func (b *EnvironmentBrowser) QueryConfigOption(req *types.QueryConfigOption) soap.HasFault {
+func (b *EnvironmentBrowser) applyVMHardwareVersion(ctx *Context, option *types.VirtualMachineConfigOption) string {
+	vm, ok := ctx.Map.Get(b.vm).(*VirtualMachine)
+	if !ok {
+		return ""
+	}
+
+	var guest string
+	ctx.WithLock(vm, func() {
+		if version, err := types.ParseHardwareVersion(vm.Config.Version); err == nil {
+			option.Version = vm.Config.Version
+			option.HardwareOptions.HwVersion = int32(version)
+		}
+		guest = vm.Config.GuestId
+	})
+	return guest
+}
+
+func (b *EnvironmentBrowser) QueryConfigOption(ctx *Context, req *types.QueryConfigOption) soap.HasFault {
 	body := new(methods.QueryConfigOptionBody)
 
+	option := b.configOption(ctx)
+	if b.compute != nil && req.Host == nil && req.Key == "" {
+		b.applyVMHardwareVersion(ctx, option)
+	}
 	body.Res = &types.QueryConfigOptionResponse{
-		Returnval: b.configOption(),
+		Returnval: option,
 	}
 
 	return body
@@ -184,12 +222,16 @@ func guestFamily(id string) string {
 	}
 }
 
-func (b *EnvironmentBrowser) QueryConfigOptionEx(req *types.QueryConfigOptionEx) soap.HasFault {
+func (b *EnvironmentBrowser) QueryConfigOptionEx(ctx *Context, req *types.QueryConfigOptionEx) soap.HasFault {
 	body := new(methods.QueryConfigOptionExBody)
 
-	opt := b.configOption()
+	opt := b.configOption(ctx)
 
-	if req.Spec != nil {
+	if b.compute != nil && req.Spec == nil {
+		if id := b.applyVMHardwareVersion(ctx, opt); id != "" {
+			opt.GuestOSDescriptor = []types.GuestOsDescriptor{{Id: id, Family: guestFamily(id)}}
+		}
+	} else if req.Spec != nil {
 		// From the SDK QueryConfigOptionEx doc:
 		// "If guestId is nonempty, the guestOSDescriptor array of the config option is filtered to match against the guest IDs in the spec.
 		//  If there is no match, the whole list is returned."
@@ -225,6 +267,13 @@ func (b *EnvironmentBrowser) QueryConfigOptionEx(req *types.QueryConfigOptionEx)
 }
 
 func (b *EnvironmentBrowser) QueryConfigOptionDescriptor(ctx *Context, req *types.QueryConfigOptionDescriptor) soap.HasFault {
+	if b.compute != nil && b.QueryConfigOptionDescriptorResponse.Returnval == nil {
+		var response soap.HasFault
+		ctx.WithLock(b.compute, func() {
+			response = b.compute.QueryConfigOptionDescriptor(ctx, req)
+		})
+		return response
+	}
 	body := &methods.QueryConfigOptionDescriptorBody{
 		Res: &types.QueryConfigOptionDescriptorResponse{
 			Returnval: b.QueryConfigOptionDescriptorResponse.Returnval,
@@ -235,6 +284,13 @@ func (b *EnvironmentBrowser) QueryConfigOptionDescriptor(ctx *Context, req *type
 }
 
 func (b *EnvironmentBrowser) QueryConfigTarget(ctx *Context, req *types.QueryConfigTarget) soap.HasFault {
+	if b.compute != nil && b.QueryConfigTargetResponse.Returnval == nil {
+		var response soap.HasFault
+		ctx.WithLock(b.compute, func() {
+			response = b.compute.QueryConfigTarget(ctx, req)
+		})
+		return response
+	}
 	body := &methods.QueryConfigTargetBody{
 		Res: &types.QueryConfigTargetResponse{
 			Returnval: b.QueryConfigTargetResponse.Returnval,
@@ -347,6 +403,13 @@ func (b *EnvironmentBrowser) QueryConfigTarget(ctx *Context, req *types.QueryCon
 }
 
 func (b *EnvironmentBrowser) QueryTargetCapabilities(ctx *Context, req *types.QueryTargetCapabilities) soap.HasFault {
+	if b.compute != nil && b.QueryTargetCapabilitiesResponse.Returnval == nil {
+		var response soap.HasFault
+		ctx.WithLock(b.compute, func() {
+			response = b.compute.QueryTargetCapabilities(ctx, req)
+		})
+		return response
+	}
 	body := &methods.QueryTargetCapabilitiesBody{
 		Res: &types.QueryTargetCapabilitiesResponse{
 			Returnval: b.QueryTargetCapabilitiesResponse.Returnval,

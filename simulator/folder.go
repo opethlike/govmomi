@@ -436,7 +436,7 @@ func (c *createVM) Run(task *Task) (types.AnyType, types.BaseMethodFault) {
 
 	host := c.ctx.Map.Get(*vm.Runtime.Host).(*HostSystem)
 	c.ctx.Map.AppendReference(c.ctx, host, &host.Vm, vm.Self)
-	vm.EnvironmentBrowser = *hostParent(task.ctx, &host.HostSystem).EnvironmentBrowser
+	vm.EnvironmentBrowser = newVMEnvironmentBrowser(c.ctx, vm, *hostParent(task.ctx, &host.HostSystem).EnvironmentBrowser)
 
 	for i := range vm.Datastore {
 		ds := c.ctx.Map.Get(vm.Datastore[i]).(*Datastore)

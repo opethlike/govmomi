@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vmware/govmomi/find"
+	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/property"
 	"github.com/vmware/govmomi/simulator/esx"
 	"github.com/vmware/govmomi/vim25"
@@ -26,6 +27,9 @@ func TestEnvironmentBrowser(t *testing.T) {
 		require.NoError(t, model.Run(func(ctx context.Context, c *vim25.Client) error {
 			for _, entity := range Map(ctx).AllReference("EnvironmentBrowser") {
 				b := entity.(*EnvironmentBrowser)
+				if b.compute != nil {
+					continue
+				}
 				hosts := b.hosts(model.Service.Context)
 				var expected int32
 				for i, ref := range hosts {
@@ -118,4 +122,71 @@ func TestEnvironmentBrowser(t *testing.T) {
 			return nil
 		}))
 	}
+}
+
+func TestVirtualMachineEnvironmentBrowser(t *testing.T) {
+	model := VPX()
+	model.Host = 0
+	model.Cluster = 1
+	model.ClusterHost = 1
+	model.Autostart = false
+	require.NoError(t, model.Run(func(ctx context.Context, c *vim25.Client) error {
+		finder := find.NewFinder(c)
+		dc, err := finder.DefaultDatacenter(ctx)
+		require.NoError(t, err)
+		finder.SetDatacenter(dc)
+		first, err := finder.VirtualMachine(ctx, "DC0_C0_RP0_VM0")
+		require.NoError(t, err)
+		second, err := finder.VirtualMachine(ctx, "DC0_C0_RP0_VM1")
+		require.NoError(t, err)
+
+		var a, b mo.VirtualMachine
+		props := []string{"environmentBrowser", "config.guestId", "runtime.host"}
+		require.NoError(t, first.Properties(ctx, first.Reference(), props, &a))
+		require.NoError(t, second.Properties(ctx, second.Reference(), props, &b))
+		require.Equal(t, a.Runtime.Host, b.Runtime.Host)
+
+		host := Map(ctx).Get(*a.Runtime.Host).(*HostSystem)
+		computeBrowser := *hostParent(model.Service.Context, &host.HostSystem).EnvironmentBrowser
+		computeOption, err := methods.QueryConfigOption(ctx, c, &types.QueryConfigOption{This: computeBrowser})
+		require.NoError(t, err)
+
+		checkOption := func(vm mo.VirtualMachine, version string, hwVersion int32) {
+			t.Helper()
+			basic, err := methods.QueryConfigOption(ctx, c, &types.QueryConfigOption{This: vm.EnvironmentBrowser})
+			require.NoError(t, err)
+			require.Equal(t, version, basic.Returnval.Version)
+			require.Equal(t, hwVersion, basic.Returnval.HardwareOptions.HwVersion)
+
+			extended, err := methods.QueryConfigOptionEx(ctx, c, &types.QueryConfigOptionEx{This: vm.EnvironmentBrowser})
+			require.NoError(t, err)
+			require.Equal(t, version, extended.Returnval.Version)
+			require.Equal(t, hwVersion, extended.Returnval.HardwareOptions.HwVersion)
+			require.Len(t, extended.Returnval.GuestOSDescriptor, 1)
+			require.Equal(t, vm.Config.GuestId, extended.Returnval.GuestOSDescriptor[0].Id)
+		}
+		checkOption(a, "vmx-13", 13)
+		response, err := methods.UpgradeVM_Task(ctx, c, &types.UpgradeVM_Task{This: second.Reference(), Version: "vmx-17"})
+		require.NoError(t, err)
+		require.NoError(t, object.NewTask(c, response.Returnval).Wait(ctx))
+		checkOption(b, "vmx-17", 17)
+		checkOption(a, "vmx-13", 13)
+		require.NotEqual(t, a.EnvironmentBrowser, b.EnvironmentBrowser)
+
+		descriptors, err := methods.QueryConfigOptionDescriptor(ctx, c, &types.QueryConfigOptionDescriptor{This: computeBrowser})
+		require.NoError(t, err)
+		vmDescriptors, err := methods.QueryConfigOptionDescriptor(ctx, c, &types.QueryConfigOptionDescriptor{This: b.EnvironmentBrowser})
+		require.NoError(t, err)
+		require.Equal(t, descriptors.Returnval, vmDescriptors.Returnval)
+
+		task, err := second.Destroy(ctx)
+		require.NoError(t, err)
+		require.NoError(t, task.Wait(ctx))
+		require.Nil(t, Map(ctx).Get(b.EnvironmentBrowser))
+		checkOption(a, "vmx-13", 13)
+		currentOption, err := methods.QueryConfigOption(ctx, c, &types.QueryConfigOption{This: computeBrowser})
+		require.NoError(t, err)
+		require.Equal(t, computeOption.Returnval, currentOption.Returnval)
+		return nil
+	}))
 }

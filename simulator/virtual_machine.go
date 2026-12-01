@@ -2962,6 +2962,9 @@ func (vm *VirtualMachine) UnregisterVM(ctx *Context, c *types.UnregisterVM) soap
 	}
 
 	ctx.postEvent(&types.VmRemovedEvent{VmEvent: vm.event(ctx)})
+	if browser, ok := ctx.Map.Get(vm.EnvironmentBrowser).(*EnvironmentBrowser); ok && browser.vm == vm.Self {
+		ctx.Map.Remove(ctx, vm.EnvironmentBrowser)
+	}
 	if f, ok := asFolderMO(ctx.Map.getEntityParent(vm, "Folder")); ok {
 		folderRemoveChild(ctx, f, c.This)
 	}
